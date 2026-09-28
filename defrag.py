@@ -42,6 +42,7 @@ P_SD_USED = 19        # gruppo pieno: puntino nero su ciano chiaro
 P_SD_BAD = 20         # settore bad: 'B' rosso su nero
 P_SD_WAVE = 21        # cella già esaminata: nero su giallo
 P_SD_BAD_WAVE = 22    # settore bad già esaminato: rosso su giallo
+P_SD_SHADOW = 23      # ombra proiettata dalla finestra grigia sullo sfondo blu
 
 SOLID_CHAR = '█'
 DOT_CHAR = '•'
@@ -121,6 +122,7 @@ def init_colors():
     curses.init_pair(P_SD_BAD, curses.COLOR_RED, curses.COLOR_BLACK)
     curses.init_pair(P_SD_WAVE, curses.COLOR_BLACK, curses.COLOR_YELLOW)
     curses.init_pair(P_SD_BAD_WAVE, curses.COLOR_RED, curses.COLOR_YELLOW)
+    curses.init_pair(P_SD_SHADOW, curses.COLOR_BLACK, curses.COLOR_BLACK)
 
 
 def build_disk(total, bad_weight=BAD_LEVELS[BAD_DEFAULT_IDX], unmov_weight=UNMOV_LEVELS[UNMOV_DEFAULT_IDX]):
@@ -261,6 +263,15 @@ def draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay):
                 pair = P_BAD_WAVE if waved else P_BAD
         try:
             stdscr.addch(y, x, ch, curses.color_pair(pair) | attr)
+        except curses.error:
+            pass
+
+
+def fill_rect(stdscr, y0, x0, h, w, pair, ch=' '):
+    row = ch * w
+    for y in range(y0, y0 + h):
+        try:
+            stdscr.addstr(y, x0, row, curses.color_pair(pair))
         except curses.error:
             pass
 
@@ -411,8 +422,32 @@ def draw_scandisk_grid(stdscr, disk, total, grid_y, grid_x, grid_w, per_group, g
 def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel_x0, panel_w,
                           cluster, total_clusters, found_bad, per_group, clusters_per_block,
                           elapsed, speed_mult, action_text):
+    # ombra proiettata sullo sfondo blu, offset in basso-a-destra
+    fill_rect(stdscr, dialog_y0 + 1, dialog_x0 + 2, dialog_h, dialog_w, P_SD_SHADOW)
+
+    fill_rect(stdscr, dialog_y0 + 1, dialog_x0 + 1, dialog_h - 2, dialog_w - 2, P_SD_DIALOG)
     draw_box(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, "Surface Scan",
               pair=P_SD_DIALOG, title_pair=P_SD_TITLE)
+
+    # divisore verticale griglia | pannello testo, e orizzontale sopra i bottoni
+    divider_x = panel_x0 - 2
+    button_y = dialog_y0 + dialog_h - 2
+    divider_y = button_y - 1
+    stdscr.attron(curses.color_pair(P_SD_DIALOG))
+    try:
+        for y in range(dialog_y0 + 1, divider_y):
+            stdscr.addch(y, divider_x, curses.ACS_VLINE)
+        stdscr.addch(dialog_y0, divider_x, curses.ACS_TTEE)
+        stdscr.addch(divider_y, divider_x, curses.ACS_BTEE)
+        for x in range(dialog_x0 + 1, dialog_x0 + dialog_w - 1):
+            if x != divider_x:
+                stdscr.addch(divider_y, x, curses.ACS_HLINE)
+        stdscr.addch(divider_y, dialog_x0, curses.ACS_LTEE)
+        stdscr.addch(divider_y, dialog_x0 + dialog_w - 1, curses.ACS_RTEE)
+    except curses.error:
+        pass
+    finally:
+        stdscr.attroff(curses.color_pair(P_SD_DIALOG))
 
     lines = [
         "Drive C:",
@@ -456,7 +491,6 @@ def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel
             pass
         y += 1
 
-    button_y = dialog_y0 + dialog_h - 2
     buttons = "◄ Tab=Vista ►      ◄ Esc=Stop ►"
     try:
         stdscr.addstr(button_y, dialog_x0 + max(1, (dialog_w - len(buttons)) // 2),
@@ -552,7 +586,7 @@ def _run(stdscr, with_scan):
 
     panel_w = 24
     grid_w_ss = max(5, dialog_w - 2 - panel_w - 2)
-    grid_h_ss = max(3, dialog_h - 2 - 1)  # -2 bordi, -1 riga bottoni
+    grid_h_ss = max(3, dialog_h - 2 - 1 - 1)  # -2 bordi, -1 riga bottoni, -1 riga divisore
     grid_y_ss = dialog_y0 + 1
     grid_x_ss = dialog_x0 + 1
     panel_x0 = dialog_x0 + 1 + grid_w_ss + 2
