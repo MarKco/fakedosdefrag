@@ -316,16 +316,16 @@ def draw_status_box(stdscr, y0, x0, w, h, cluster, percent, elapsed, speed_mult,
         pass
 
     elapsed_line = f"Elapsed Time: {format_hms(elapsed)}"
-    label = "Full Optimization"
     speed_line = f"Speed: {speed_mult:g}x  (+/-)"
-    bad_line = f"Bad density: {bad_weight * 100:.0f}%  (b/B)"
-    unmov_line = f"Unmovable density: {unmov_weight * 100:.0f}%  (x/X)"
+    bad_line = f"Bad: {bad_weight * 100:.0f}%  (b/B)"
+    unmov_line = f"Unmovable: {unmov_weight * 100:.0f}%  (x/X)"
+    col2 = x0 + w // 3
+    col3 = x0 + (2 * w) // 3
     try:
         stdscr.addstr(y0 + 3, x0 + max(2, (w - len(elapsed_line)) // 2), elapsed_line, curses.color_pair(P_BODY))
-        stdscr.addstr(y0 + 4, x0 + max(2, (w - len(label)) // 2), label, curses.color_pair(P_BODY))
-        stdscr.addstr(y0 + 5, x0 + max(2, (w - len(speed_line)) // 2), speed_line, curses.color_pair(P_BODY))
-        stdscr.addstr(y0 + 6, x0 + max(2, (w - len(bad_line)) // 2), bad_line, curses.color_pair(P_BODY))
-        stdscr.addstr(y0 + 7, x0 + max(2, (w - len(unmov_line)) // 2), unmov_line, curses.color_pair(P_BODY))
+        stdscr.addstr(y0 + 4, x0 + 2, speed_line, curses.color_pair(P_BODY))
+        stdscr.addstr(y0 + 4, col2, bad_line, curses.color_pair(P_BODY))
+        stdscr.addstr(y0 + 4, col3, unmov_line, curses.color_pair(P_BODY))
     except curses.error:
         pass
 
@@ -530,7 +530,7 @@ def _run(stdscr, with_scan):
     height, width = stdscr.getmaxyx()
 
     # --- layout skin "Optimize" (schermo blu pieno) ---
-    bottom_box_h = 9
+    bottom_box_h = 7
     bottom_reserved = bottom_box_h + 1  # riquadri + barra azione
     top_margin = 1
     grid_y = top_margin
