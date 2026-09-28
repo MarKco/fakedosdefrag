@@ -160,14 +160,62 @@ def plan_moves(disk):
     return moves
 
 
-def build_steps(total, moves, with_scan):
+def pick_fake_relocations(disk, moves, fraction=0.10):
+    """Sceglie una piccola percentuale di blocchi Used già a posto (mai
+    toccati da una mossa vera, dentro tratti già contigui) e li abbina a un
+    partner Used a caso sul disco: pura animazione, il disco non cambia
+    davvero (entrambi restano Used)."""
+    n = len(disk)
+    gaps = []
+    prev_end = 0
+    for _, dst in moves:
+        if dst > prev_end:
+            gaps.append((prev_end, dst))
+        prev_end = dst + 1
+    if prev_end < n:
+        gaps.append((prev_end, n))
+
+    candidates = [i for lo, hi in gaps for i in range(lo, hi) if disk[i] == STATE_FILE]
+    all_file = [i for i, s in enumerate(disk) if s == STATE_FILE]
+    if not candidates or len(all_file) < 2:
+        return {}
+
+    k = int(len(candidates) * fraction)
+    chosen = random.sample(candidates, k) if k > 0 else []
+
+    fake_map = {}
+    for pos in chosen:
+        partner = pos
+        for _ in range(10):
+            partner = random.choice(all_file)
+            if partner != pos:
+                break
+        fake_map[pos] = partner
+    return fake_map
+
+
+def build_steps(total, moves, with_scan, fake_map=None):
     """Il 3° campo porta l'informazione per calcolare il fronte di avanzamento
     reale: per 'read' è il dst della mossa (non ancora risolto), per 'write'
-    è il src da liberare (usato anche per il commit dello stato)."""
+    è il src da liberare (usato anche per il commit dello stato).
+    Le finte rilocazioni ('fakeread'/'fakewrite') si comportano allo stesso
+    modo per onda/overlay ma non modificano mai il disco."""
+    fake_map = fake_map or {}
     steps = [('scan', i, None) for i in range(total)] if with_scan else []
+
+    def fake_steps_up_to(limit, start):
+        for pos in sorted(p for p in fake_map if start <= p < limit):
+            partner = fake_map[pos]
+            steps.append(('fakeread', partner, pos))
+            steps.append(('fakewrite', pos, partner))
+
+    prev_end = 0
     for src, dst in moves:
+        fake_steps_up_to(dst, prev_end)
         steps.append(('read', src, dst))
         steps.append(('write', dst, src))
+        prev_end = dst + 1
+    fake_steps_up_to(total, prev_end)
     return steps
 
 
@@ -489,7 +537,8 @@ def _run(stdscr, with_scan):
 
     disk = build_disk(total)
     moves = plan_moves(disk)
-    steps = build_steps(total, moves, with_scan)
+    fake_map = pick_fake_relocations(disk, moves)
+    steps = build_steps(total, moves, with_scan, fake_map)
     total_steps = len(steps)
 
     clusters_per_block = random.choice(CLUSTERS_PER_BLOCK_CHOICES)
@@ -552,11 +601,11 @@ def _run(stdscr, with_scan):
                 wave_count = idx + 1
                 overlay = (idx, None)
                 action_text = "Reading..."
-            elif kind == 'read':
+            elif kind in ('read', 'fakeread'):
                 wave_count = extra  # dst della mossa, non ancora risolto
                 overlay = (idx, None)
                 action_text = "Reading..."
-            else:  # write
+            else:  # write / fakewrite
                 wave_count = idx + 1  # idx è il dst, ora risolto
                 overlay = (None, idx)
                 action_text = "Writing..."
