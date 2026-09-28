@@ -49,6 +49,13 @@ DOT_CHAR = '•'
 SPEED_LEVELS = [0.125, 0.25, 0.375, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
 SPEED_DEFAULT_IDX = 5
 
+# livelli di densità (peso relativo nella generazione a chiazze) per i
+# blocchi Bad e Unmovable, regolabili a runtime con b/B e x/X
+BAD_LEVELS = [0.0, 0.01, 0.02, 0.04, 0.08, 0.15]
+BAD_DEFAULT_IDX = 1
+UNMOV_LEVELS = [0.0, 0.03, 0.06, 0.10, 0.16, 0.25]
+UNMOV_DEFAULT_IDX = 1
+
 TARGET_TOTAL_SECONDS = 7.5 * 60
 CLUSTERS_PER_BLOCK_CHOICES = [12, 18, 27, 36, 54, 72]
 
@@ -116,13 +123,13 @@ def init_colors():
     curses.init_pair(P_SD_BAD_WAVE, curses.COLOR_RED, curses.COLOR_YELLOW)
 
 
-def build_disk(total):
+def build_disk(total, bad_weight=BAD_LEVELS[BAD_DEFAULT_IDX], unmov_weight=UNMOV_LEVELS[UNMOV_DEFAULT_IDX]):
     """Genera il disco a 'chiazze' contigue (run) per un look realistico."""
     run_specs = [
         (STATE_FREE, 0.32, (3, 25)),
         (STATE_FILE, 0.45, (3, 30)),
-        (STATE_UNMOV, 0.18, (2, 15)),
-        (STATE_BAD, 0.05, (1, 3)),
+        (STATE_UNMOV, unmov_weight, (2, 15)),
+        (STATE_BAD, bad_weight, (1, 3)),
     ]
     types = [s[0] for s in run_specs]
     weights = [s[1] for s in run_specs]
@@ -289,7 +296,7 @@ def format_hms(seconds):
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-def draw_status_box(stdscr, y0, x0, w, h, cluster, percent, elapsed, speed_mult):
+def draw_status_box(stdscr, y0, x0, w, h, cluster, percent, elapsed, speed_mult, bad_weight, unmov_weight):
     draw_box(stdscr, y0, x0, h, w, "Status")
     inner_w = w - 4
     line = f"Cluster {cluster:,}"
@@ -311,10 +318,14 @@ def draw_status_box(stdscr, y0, x0, w, h, cluster, percent, elapsed, speed_mult)
     elapsed_line = f"Elapsed Time: {format_hms(elapsed)}"
     label = "Full Optimization"
     speed_line = f"Speed: {speed_mult:g}x  (+/-)"
+    bad_line = f"Bad density: {bad_weight * 100:.0f}%  (b/B)"
+    unmov_line = f"Unmovable density: {unmov_weight * 100:.0f}%  (x/X)"
     try:
         stdscr.addstr(y0 + 3, x0 + max(2, (w - len(elapsed_line)) // 2), elapsed_line, curses.color_pair(P_BODY))
         stdscr.addstr(y0 + 4, x0 + max(2, (w - len(label)) // 2), label, curses.color_pair(P_BODY))
         stdscr.addstr(y0 + 5, x0 + max(2, (w - len(speed_line)) // 2), speed_line, curses.color_pair(P_BODY))
+        stdscr.addstr(y0 + 6, x0 + max(2, (w - len(bad_line)) // 2), bad_line, curses.color_pair(P_BODY))
+        stdscr.addstr(y0 + 7, x0 + max(2, (w - len(unmov_line)) // 2), unmov_line, curses.color_pair(P_BODY))
     except curses.error:
         pass
 
@@ -489,6 +500,20 @@ def handle_speed_key(key, speed_idx):
     return speed_idx
 
 
+def handle_density_key(key, bad_idx, unmov_idx):
+    """b/B regolano la densità di Bad, x/X quella di Unmovable. Ritorna i
+    nuovi indici e True se qualcosa è cambiato (serve rigenerare il disco)."""
+    if key == ord('b') and bad_idx > 0:
+        return bad_idx - 1, unmov_idx, True
+    if key == ord('B') and bad_idx < len(BAD_LEVELS) - 1:
+        return bad_idx + 1, unmov_idx, True
+    if key == ord('x') and unmov_idx > 0:
+        return bad_idx, unmov_idx - 1, True
+    if key == ord('X') and unmov_idx < len(UNMOV_LEVELS) - 1:
+        return bad_idx, unmov_idx + 1, True
+    return bad_idx, unmov_idx, False
+
+
 def main(stdscr, with_scan):
     curses.curs_set(0)
     saved_palette = apply_authentic_palette()
@@ -505,7 +530,7 @@ def _run(stdscr, with_scan):
     height, width = stdscr.getmaxyx()
 
     # --- layout skin "Optimize" (schermo blu pieno) ---
-    bottom_box_h = 7
+    bottom_box_h = 9
     bottom_reserved = bottom_box_h + 1  # riquadri + barra azione
     top_margin = 1
     grid_y = top_margin
@@ -535,24 +560,13 @@ def _run(stdscr, with_scan):
     per_group = max(1, -(-total // (grid_w_ss * grid_h_ss)))
     group_count = min(grid_w_ss * grid_h_ss, -(-total // per_group))
 
-    disk = build_disk(total)
-    moves = plan_moves(disk)
-    fake_map = pick_fake_relocations(disk, moves)
-    steps = build_steps(total, moves, with_scan, fake_map)
-    total_steps = len(steps)
-
     clusters_per_block = random.choice(CLUSTERS_PER_BLOCK_CHOICES)
     total_clusters = total * clusters_per_block
 
-    # i blocchi Bad non si spostano mai: il conteggio "found bad" fino a un
-    # certo punto del disco resta valido per tutta la durata della run
-    bad_prefix = [0] * (total + 1)
-    for i, state in enumerate(disk):
-        bad_prefix[i + 1] = bad_prefix[i] + (1 if state == STATE_BAD else 0)
-
-    base_delay = TARGET_TOTAL_SECONDS / total_steps
     scandisk_step_delay = TARGET_TOTAL_SECONDS / max(1, group_count)
     speed_idx = SPEED_DEFAULT_IDX
+    bad_idx = BAD_DEFAULT_IDX
+    unmov_idx = UNMOV_DEFAULT_IDX
 
     # le due viste sono processi indipendenti: Defrag si mette in pausa
     # (avanzamento e cronometro) mentre guardi Scandisk, che invece riparte
@@ -564,11 +578,47 @@ def _run(stdscr, with_scan):
     scandisk_idx = 0
     scandisk_start_time = time.time()
 
+    disk = moves = fake_map = steps = bad_prefix = None
+    total_steps = 0
+    base_delay = 0.0
+
+    def regenerate_world():
+        """Rigenera il finto disco (nuove densità Bad/Unmovable incluse) e
+        riparte da zero: usata all'avvio e ogni volta che b/B/x/X cambiano
+        la densità richiesta."""
+        nonlocal disk, moves, fake_map, steps, total_steps, bad_prefix, base_delay
+        nonlocal view_mode, defrag_idx, defrag_elapsed_accum, defrag_segment_start
+        nonlocal scandisk_idx, scandisk_start_time
+
+        disk = build_disk(total, BAD_LEVELS[bad_idx], UNMOV_LEVELS[unmov_idx])
+        moves = plan_moves(disk)
+        fake_map = pick_fake_relocations(disk, moves)
+        steps = build_steps(total, moves, with_scan, fake_map)
+        total_steps = len(steps)
+
+        # i blocchi Bad non si spostano mai: il conteggio "found bad" fino a
+        # un certo punto del disco resta valido per tutta la durata della run
+        bad_prefix = [0] * (total + 1)
+        for i, state in enumerate(disk):
+            bad_prefix[i + 1] = bad_prefix[i] + (1 if state == STATE_BAD else 0)
+
+        base_delay = TARGET_TOTAL_SECONDS / total_steps
+
+        view_mode = 'defrag'
+        defrag_idx = 0
+        defrag_elapsed_accum = 0.0
+        defrag_segment_start = time.time()
+        scandisk_idx = 0
+        scandisk_start_time = time.time()
+
+    regenerate_world()
+
     def render_defrag(wave_count, percent, cluster, elapsed, overlay, action_text):
         stdscr.erase()
         draw_top_bar(stdscr, width)
         draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay)
-        draw_status_box(stdscr, box_y, 0, status_w, bottom_box_h, cluster, percent, elapsed, SPEED_LEVELS[speed_idx])
+        draw_status_box(stdscr, box_y, 0, status_w, bottom_box_h, cluster, percent, elapsed,
+                         SPEED_LEVELS[speed_idx], BAD_LEVELS[bad_idx], UNMOV_LEVELS[unmov_idx])
         draw_legend_box(stdscr, box_y, legend_x, legend_w, bottom_box_h, clusters_per_block)
         draw_action_bar(stdscr, height, width, action_text)
         stdscr.refresh()
@@ -620,6 +670,11 @@ def _run(stdscr, with_scan):
                 view_mode = 'scandisk'
                 scandisk_idx = 0
                 scandisk_start_time = time.time()
+            new_bad_idx, new_unmov_idx, density_changed = handle_density_key(key, bad_idx, unmov_idx)
+            if density_changed:
+                bad_idx, unmov_idx = new_bad_idx, new_unmov_idx
+                regenerate_world()
+                continue
             speed_idx = handle_speed_key(key, speed_idx)
             time.sleep(delay)
 
@@ -643,6 +698,11 @@ def _run(stdscr, with_scan):
             if key == 9:  # Tab: torna a Defrag, riprende da dove si era fermato
                 view_mode = 'defrag'
                 defrag_segment_start = time.time()
+            new_bad_idx, new_unmov_idx, density_changed = handle_density_key(key, bad_idx, unmov_idx)
+            if density_changed:
+                bad_idx, unmov_idx = new_bad_idx, new_unmov_idx
+                regenerate_world()
+                continue
             speed_idx = handle_speed_key(key, speed_idx)
             time.sleep(delay)
 
