@@ -58,6 +58,9 @@ UNMOV_LEVELS = [0.0, 0.03, 0.06, 0.10, 0.16, 0.25]
 UNMOV_DEFAULT_IDX = 1
 
 TARGET_TOTAL_SECONDS = 7.5 * 60
+# sotto queste misure i riquadri non ci stanno: si chiede di allargare la finestra
+MIN_HEIGHT, MIN_WIDTH = 16, 40
+
 CLUSTERS_PER_BLOCK_CHOICES = [12, 18, 27, 36, 54, 72]
 
 # molti terminali ridefiniscono i colori ANSI base (es. blu chiaro invece di
@@ -237,10 +240,12 @@ def draw_top_bar(stdscr, width):
         pass
 
 
-def draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay):
+def draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay, cells=None):
+    """Disegna le celle indicate da 'cells' (tutte, se None)."""
     read_idx = overlay[0] if overlay else None
     write_idx = overlay[1] if overlay else None
-    for i, state in enumerate(disk):
+    for i in (range(len(disk)) if cells is None else cells):
+        state = disk[i]
         y = grid_y + i // cols
         x = i % cols
         if i == read_idx:
@@ -276,28 +281,32 @@ def fill_rect(stdscr, y0, x0, h, w, pair, ch=' '):
             pass
 
 
-def draw_box(stdscr, y0, x0, h, w, title, pair=P_BODY, title_pair=None):
-    stdscr.attron(curses.color_pair(pair))
-    stdscr.addch(y0, x0, curses.ACS_ULCORNER)
-    stdscr.addch(y0, x0 + w - 1, curses.ACS_URCORNER)
-    stdscr.addch(y0 + h - 1, x0, curses.ACS_LLCORNER)
+def put(stdscr, y, x, ch, attr=0):
+    """addstr/addch che ignora ciò che cade fuori dallo schermo."""
     try:
-        stdscr.addch(y0 + h - 1, x0 + w - 1, curses.ACS_LRCORNER)
+        if isinstance(ch, str):
+            stdscr.addstr(y, x, ch, attr)
+        else:
+            stdscr.addch(y, x, ch, attr)
     except curses.error:
         pass
+
+
+def draw_box(stdscr, y0, x0, h, w, title, pair=P_BODY, title_pair=None):
+    attr = curses.color_pair(pair)
     for x in range(x0 + 1, x0 + w - 1):
-        stdscr.addch(y0, x, curses.ACS_HLINE)
-        stdscr.addch(y0 + h - 1, x, curses.ACS_HLINE)
+        put(stdscr, y0, x, curses.ACS_HLINE, attr)
+        put(stdscr, y0 + h - 1, x, curses.ACS_HLINE, attr)
     for y in range(y0 + 1, y0 + h - 1):
-        stdscr.addch(y, x0, curses.ACS_VLINE)
-        try:
-            stdscr.addch(y, x0 + w - 1, curses.ACS_VLINE)
-        except curses.error:
-            pass
-    stdscr.attroff(curses.color_pair(pair))
+        put(stdscr, y, x0, curses.ACS_VLINE, attr)
+        put(stdscr, y, x0 + w - 1, curses.ACS_VLINE, attr)
+    put(stdscr, y0, x0, curses.ACS_ULCORNER, attr)
+    put(stdscr, y0, x0 + w - 1, curses.ACS_URCORNER, attr)
+    put(stdscr, y0 + h - 1, x0, curses.ACS_LLCORNER, attr)
+    put(stdscr, y0 + h - 1, x0 + w - 1, curses.ACS_LRCORNER, attr)
     label = f" {title} "
-    stdscr.addstr(y0, x0 + max(1, (w - len(label)) // 2), label,
-                  curses.color_pair(title_pair if title_pair is not None else pair) | curses.A_BOLD)
+    put(stdscr, y0, x0 + max(1, (w - len(label)) // 2), label,
+        curses.color_pair(title_pair if title_pair is not None else pair) | curses.A_BOLD)
 
 
 def format_hms(seconds):
@@ -401,9 +410,11 @@ CATEGORY_STYLE = {
 }
 
 
-def draw_scandisk_grid(stdscr, disk, total, grid_y, grid_x, grid_w, per_group, group_count, wave_count):
-    """Nessun movimento dati qui: solo la banda 'esaminata' (wave_count) cresce."""
-    for g in range(group_count):
+def draw_scandisk_grid(stdscr, disk, total, grid_y, grid_x, grid_w, per_group, group_count, wave_count,
+                       groups=None):
+    """Nessun movimento dati qui: solo la banda 'esaminata' (wave_count) cresce.
+    Disegna i gruppi indicati da 'groups' (tutti, se None)."""
+    for g in (range(group_count) if groups is None else groups):
         start = g * per_group
         end = min(total, start + per_group)
         if start >= end:
@@ -419,9 +430,8 @@ def draw_scandisk_grid(stdscr, disk, total, grid_y, grid_x, grid_w, per_group, g
             pass
 
 
-def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel_x0, panel_w,
-                          cluster, total_clusters, found_bad, per_group, clusters_per_block,
-                          elapsed, speed_mult, action_text):
+def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel_x0):
+    """Parte fissa della finestra: ombra, bordi, divisori, pulsanti."""
     # ombra proiettata sullo sfondo blu, offset in basso-a-destra
     fill_rect(stdscr, dialog_y0 + 1, dialog_x0 + 2, dialog_h, dialog_w, P_SD_SHADOW)
 
@@ -449,6 +459,15 @@ def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel
     finally:
         stdscr.attroff(curses.color_pair(P_SD_DIALOG))
 
+    buttons = "◄ Tab=Vista ►      ◄ Esc=Stop ►"
+    put(stdscr, button_y, dialog_x0 + max(1, (dialog_w - len(buttons)) // 2),
+        buttons, curses.color_pair(P_SD_DIALOG) | curses.A_BOLD)
+
+
+def draw_scandisk_panel(stdscr, dialog_y0, panel_x0, panel_w,
+                        cluster, total_clusters, found_bad, per_group, clusters_per_block,
+                        elapsed, speed_mult, action_text):
+    """Testi a destra della griglia, aggiornati a ogni passo."""
     lines = [
         "Drive C:",
         "",
@@ -491,13 +510,6 @@ def draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel
             pass
         y += 1
 
-    buttons = "◄ Tab=Vista ►      ◄ Esc=Stop ►"
-    try:
-        stdscr.addstr(button_y, dialog_x0 + max(1, (dialog_w - len(buttons)) // 2),
-                      buttons, curses.color_pair(P_SD_DIALOG) | curses.A_BOLD)
-    except curses.error:
-        pass
-
 
 def draw_scandisk_bottom_strip(stdscr, height, width, percent):
     y = height - 1
@@ -520,10 +532,31 @@ def wait_key(stdscr, msg):
     y0 = height // 2 - 1
     x0 = max(0, (width - box_w) // 2)
     draw_box(stdscr, y0, x0, box_h, box_w, "Optimize")
-    stdscr.addstr(y0 + 1, x0 + 2, msg[:box_w - 4], curses.color_pair(P_BODY) | curses.A_BOLD)
+    put(stdscr, y0 + 1, x0 + 2, msg[:max(0, box_w - 4)], curses.color_pair(P_BODY) | curses.A_BOLD)
     stdscr.refresh()
     stdscr.nodelay(False)
-    stdscr.getch()
+    while stdscr.getch() == curses.KEY_RESIZE:
+        pass
+
+
+def wait_for_room(stdscr):
+    """Se il terminale è troppo piccolo lo dice e aspetta che venga allargato.
+    Ritorna False se si vuole uscire."""
+    stdscr.nodelay(False)
+    try:
+        while True:
+            curses.update_lines_cols()
+            height, width = stdscr.getmaxyx()
+            if height >= MIN_HEIGHT and width >= MIN_WIDTH:
+                return True
+            stdscr.erase()
+            msg = f"Allarga la finestra: {MIN_WIDTH}x{MIN_HEIGHT}"
+            put(stdscr, height // 2, 0, msg[:max(0, width - 1)], curses.color_pair(P_BODY) | curses.A_BOLD)
+            stdscr.refresh()
+            if stdscr.getch() in (27, ord('q')):
+                return False
+    finally:
+        stdscr.nodelay(True)
 
 
 def handle_speed_key(key, speed_idx):
@@ -560,7 +593,16 @@ def main(stdscr, with_scan):
 def _run(stdscr, with_scan):
     init_colors()
     stdscr.bkgd(' ', curses.color_pair(P_BODY))
-    stdscr.nodelay(True)
+    settings = (SPEED_DEFAULT_IDX, BAD_DEFAULT_IDX, UNMOV_DEFAULT_IDX)
+    # le dimensioni del disco dipendono dalla finestra: quando cambia, si
+    # ricomincia con un disco nuovo tenendo velocità e densità scelte
+    while settings is not None and wait_for_room(stdscr):
+        settings = _session(stdscr, with_scan, *settings)
+
+
+def _session(stdscr, with_scan, speed_idx, bad_idx, unmov_idx):
+    """Una deframmentazione intera. Ritorna None alla fine (o con Esc), oppure
+    velocità e densità correnti se la finestra è stata ridimensionata."""
     height, width = stdscr.getmaxyx()
 
     # --- layout skin "Optimize" (schermo blu pieno) ---
@@ -598,9 +640,6 @@ def _run(stdscr, with_scan):
     total_clusters = total * clusters_per_block
 
     scandisk_step_delay = TARGET_TOTAL_SECONDS / max(1, group_count)
-    speed_idx = SPEED_DEFAULT_IDX
-    bad_idx = BAD_DEFAULT_IDX
-    unmov_idx = UNMOV_DEFAULT_IDX
 
     # le due viste sono processi indipendenti: Defrag si mette in pausa
     # (avanzamento e cronometro) mentre guardi Scandisk, che invece riparte
@@ -616,14 +655,20 @@ def _run(stdscr, with_scan):
     total_steps = 0
     base_delay = 0.0
 
+    # ultimo fotogramma disegnato (vista, onda, celle in lettura/scrittura):
+    # il successivo ridisegna solo ciò che cambia. None = ridisegna tutto.
+    drawn = None
+    freed = set()  # celle liberate da una scrittura, ancora da ridisegnare
+
     def regenerate_world():
         """Rigenera il finto disco (nuove densità Bad/Unmovable incluse) e
         riparte da zero: usata all'avvio e ogni volta che b/B/x/X cambiano
         la densità richiesta."""
         nonlocal disk, moves, fake_map, steps, total_steps, bad_prefix, base_delay
         nonlocal view_mode, defrag_idx, defrag_elapsed_accum, defrag_segment_start
-        nonlocal scandisk_idx, scandisk_start_time
+        nonlocal scandisk_idx, scandisk_start_time, drawn
 
+        drawn = None
         disk = build_disk(total, BAD_LEVELS[bad_idx], UNMOV_LEVELS[unmov_idx])
         moves = plan_moves(disk)
         fake_map = pick_fake_relocations(disk, moves)
@@ -648,23 +693,40 @@ def _run(stdscr, with_scan):
     regenerate_world()
 
     def render_defrag(wave_count, percent, cluster, elapsed, overlay, action_text):
-        stdscr.erase()
-        draw_top_bar(stdscr, width)
-        draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay)
+        nonlocal drawn
+        marked = {i for i in overlay or () if i is not None}
+        if drawn is not None and drawn[0] == 'defrag':
+            _, old_wave, old_marked = drawn
+            cells = set(range(min(old_wave, wave_count), max(old_wave, wave_count))) | old_marked | marked
+        else:
+            cells = None
+            stdscr.erase()
+            draw_top_bar(stdscr, width)
+            draw_legend_box(stdscr, box_y, legend_x, legend_w, bottom_box_h, clusters_per_block)
+        draw_grid(stdscr, disk, grid_y, cols, wave_count, overlay,
+                  None if cells is None else cells | freed)
+        freed.clear()
+        drawn = ('defrag', wave_count, marked)
         draw_status_box(stdscr, box_y, 0, status_w, bottom_box_h, cluster, percent, elapsed,
                          SPEED_LEVELS[speed_idx], BAD_LEVELS[bad_idx], UNMOV_LEVELS[unmov_idx])
-        draw_legend_box(stdscr, box_y, legend_x, legend_w, bottom_box_h, clusters_per_block)
         draw_action_bar(stdscr, height, width, action_text)
         stdscr.refresh()
 
     def render_scandisk(wave_count, percent, cluster, elapsed):
-        stdscr.erase()
-        found_bad = bad_prefix[wave_count]
-        draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel_x0, panel_w,
-                              cluster, total_clusters, found_bad, per_group, clusters_per_block,
-                              elapsed, SPEED_LEVELS[speed_idx], "Scanning...")
+        nonlocal drawn
+        done = min(group_count, -(-wave_count // per_group))
+        if drawn is not None and drawn[0] == 'scandisk':
+            groups = range(min(drawn[1], done), max(drawn[1], done))
+        else:
+            groups = None
+            stdscr.erase()
+            draw_scandisk_dialog(stdscr, dialog_y0, dialog_x0, dialog_h, dialog_w, panel_x0)
+        drawn = ('scandisk', done, set())
+        draw_scandisk_panel(stdscr, dialog_y0, panel_x0, panel_w,
+                            cluster, total_clusters, bad_prefix[wave_count], per_group, clusters_per_block,
+                            elapsed, SPEED_LEVELS[speed_idx], "Scanning...")
         draw_scandisk_grid(stdscr, disk, total, grid_y_ss, grid_x_ss, grid_w_ss, per_group,
-                            group_count, wave_count)
+                            group_count, wave_count, groups)
         draw_scandisk_bottom_strip(stdscr, height, width, percent)
         stdscr.refresh()
 
@@ -698,7 +760,9 @@ def _run(stdscr, with_scan):
 
             key = stdscr.getch()
             if key in (27, ord('q')):
-                return
+                return None
+            if key == curses.KEY_RESIZE:
+                return speed_idx, bad_idx, unmov_idx
             if key == 9:  # Tab: passa a Scandisk, Defrag va in pausa
                 defrag_elapsed_accum += time.time() - defrag_segment_start
                 view_mode = 'scandisk'
@@ -709,12 +773,16 @@ def _run(stdscr, with_scan):
                 bad_idx, unmov_idx = new_bad_idx, new_unmov_idx
                 regenerate_world()
                 continue
-            speed_idx = handle_speed_key(key, speed_idx)
+            new_speed_idx = handle_speed_key(key, speed_idx)
+            if new_speed_idx != speed_idx:
+                speed_idx = new_speed_idx
+                drawn = None  # la scritta può accorciarsi: si ridisegna tutto
             time.sleep(delay)
 
             if kind == 'write':
                 disk[idx] = STATE_FILE
                 disk[extra] = STATE_FREE
+                freed.add(extra)
             defrag_idx += 1
 
         else:  # scandisk
@@ -728,7 +796,9 @@ def _run(stdscr, with_scan):
 
             key = stdscr.getch()
             if key in (27, ord('q')):
-                return
+                return None
+            if key == curses.KEY_RESIZE:
+                return speed_idx, bad_idx, unmov_idx
             if key == 9:  # Tab: torna a Defrag, riprende da dove si era fermato
                 view_mode = 'defrag'
                 defrag_segment_start = time.time()
@@ -737,7 +807,10 @@ def _run(stdscr, with_scan):
                 bad_idx, unmov_idx = new_bad_idx, new_unmov_idx
                 regenerate_world()
                 continue
-            speed_idx = handle_speed_key(key, speed_idx)
+            new_speed_idx = handle_speed_key(key, speed_idx)
+            if new_speed_idx != speed_idx:
+                speed_idx = new_speed_idx
+                drawn = None  # la scritta può accorciarsi: si ridisegna tutto
             time.sleep(delay)
 
             if scandisk_idx < group_count:
@@ -746,6 +819,7 @@ def _run(stdscr, with_scan):
     elapsed = defrag_elapsed_accum + (time.time() - defrag_segment_start)
     render_defrag(total, 100.0, total_clusters, elapsed, None, "")
     wait_key(stdscr, "Optimization Complete. Press any key to exit.")
+    return None
 
 
 def parse_args():
